@@ -2315,6 +2315,12 @@ class Settings(
             default = true,
         )
 
+    var isImmersiveFullscreenEnabled by
+        booleanPreference(
+            appContext.getPreferenceKey(R.string.pref_key_immersive_fullscreen),
+            default = true,
+        )
+
     var useNewDynamicToolbarBehaviour by
         booleanPreference(
             appContext.getPreferenceKey(R.string.pref_key_use_scroll_data_for_dynamic_toolbar),

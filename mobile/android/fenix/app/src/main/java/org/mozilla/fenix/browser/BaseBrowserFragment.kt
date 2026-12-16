@@ -2452,6 +2452,9 @@ abstract class BaseBrowserFragment :
                 if (homeActivity !is ExternalAppBrowserActivity || homeActivity.browsingModeManager.mode.isPrivate) {
                     homeActivity.themeManager.applyStatusBarTheme(homeActivity)
                 }
+                if (homeActivity.components.settings.isImmersiveFullscreenEnabled) {
+                    homeActivity.applyImmersiveFullscreenPreference()
+                }
             }
             collapseBrowserView()
         }

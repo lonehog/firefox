@@ -29,6 +29,7 @@ import org.mozilla.fenix.GleanMetrics.CustomizationSettings
 import org.mozilla.fenix.GleanMetrics.CustomizeMenu
 import org.mozilla.fenix.GleanMetrics.PullToRefreshInBrowser
 import org.mozilla.fenix.GleanMetrics.ToolbarSettings
+import org.mozilla.fenix.HomeActivity
 import org.mozilla.fenix.R
 import org.mozilla.fenix.components.toolbar.ToolbarPosition
 import org.mozilla.fenix.e2e.SystemInsetsPaddedFragment
@@ -411,6 +412,15 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_dynamic_toolbar).apply {
             isChecked = context.components.settings.isDynamicToolbarEnabled
             onPreferenceChangeListener = SharedPreferenceUpdater()
+        }
+        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_immersive_fullscreen).apply {
+            isChecked = context.components.settings.isImmersiveFullscreenEnabled
+            onPreferenceChangeListener = { _, newValue ->
+                val enabled = newValue as? Boolean ?: false
+                context.components.settings.isImmersiveFullscreenEnabled = enabled
+                (activity as? HomeActivity)?.applyImmersiveFullscreenPreference()
+                true
+            }
         }
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_swipe_toolbar_switch_tabs).apply {
             isChecked = context.components.settings.isSwipeToolbarToSwitchTabsEnabled

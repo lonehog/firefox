@@ -1,0 +1,252 @@
+diff --git a/mobile/android/fenix/app/build.gradle b/mobile/android/fenix/app/build.gradle
+index 4e2a7445..c6ce3295 100644
+--- a/mobile/android/fenix/app/build.gradle
++++ b/mobile/android/fenix/app/build.gradle
+@@ -143,18 +143,11 @@ android {
+         }
+         release releaseTemplate >> {
+             buildConfigField "boolean", "USE_RELEASE_VERSIONING", "true"
+-            applicationIdSuffix ".firefox"
+-            def deepLinkSchemeValue = "fenix"
++            applicationIdSuffix ".firefox.fullscreen"
++            def deepLinkSchemeValue = "fenix-fullscreen"
+             buildConfigField "String", "DEEP_LINK_SCHEME", "\"$deepLinkSchemeValue\""
+             manifestPlaceholders.putAll([
+-                    // This release type is meant to replace Firefox (Release channel) and therefore needs to inherit
+-                    // its sharedUserId for all eternity. See:
+-                    // https://searchfox.org/mozilla-esr68/search?q=moz_android_shared_id&case=false&regexp=false&path=
+-                    // Shipping an app update without sharedUserId can have
+-                    // fatal consequences. For example see:
+-                    //  - https://issuetracker.google.com/issues/36924841
+-                    //  - https://issuetracker.google.com/issues/36905922
+-                    "sharedUserId": "org.mozilla.firefox.sharedID",
++                    "sharedUserId": "org.mozilla.firefox.fullscreen.sharedID",
+                     "deepLinkScheme": deepLinkSchemeValue,
+             ])
+         }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
+index 7da500bd..6e672888 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
+@@ -25,6 +25,7 @@ import android.view.MotionEvent
+ import android.view.View
+ import android.view.ViewConfiguration
+ import android.view.ViewGroup
++import android.view.WindowManager
+ import android.view.WindowManager.LayoutParams.FLAG_SECURE
+ import androidx.activity.BackEventCompat
+ import androidx.annotation.CallSuper
+@@ -37,6 +38,9 @@ import androidx.core.net.toUri
+ import androidx.core.os.BundleCompat
+ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+ import androidx.core.text.layoutDirection
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.WindowInsetsControllerCompat
+ import androidx.core.view.doOnLayout
+ import androidx.fragment.app.Fragment
+ import androidx.lifecycle.Lifecycle
+@@ -85,6 +89,8 @@ import mozilla.components.support.ktx.android.arch.lifecycle.addObservers
+ import mozilla.components.support.ktx.android.content.call
+ import mozilla.components.support.ktx.android.content.email
+ import mozilla.components.support.ktx.android.content.share
++import mozilla.components.support.ktx.android.view.clearPersistentInsets
++import mozilla.components.support.ktx.android.view.setupPersistentInsets
+ import mozilla.components.support.locale.LocaleAwareAppCompatActivity
+ import mozilla.components.support.utils.BootUtils
+ import mozilla.components.support.utils.Browsers
+@@ -142,6 +148,7 @@ import org.mozilla.fenix.debugsettings.gleandebugtools.DefaultGleanDebugToolsSto
+ import org.mozilla.fenix.debugsettings.ui.FenixOverlay
+ import org.mozilla.fenix.downloads.DownloadSnackbar
+ import org.mozilla.fenix.e2e.EdgeToEdgeFragmentLifecycleCallbacks
++import org.mozilla.fenix.e2e.SystemInsetsPaddedFragment
+ import org.mozilla.fenix.experiments.ResearchSurfaceDialogFragment
+ import org.mozilla.fenix.experiments.UninstallSurveyManager
+ import org.mozilla.fenix.ext.alreadyOnDestination
+@@ -605,6 +612,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+         }
+ 
+         setContentView(binding.root)
++        applyImmersiveFullscreenPreference()
+         ProfilerMarkers.addListenerForOnGlobalLayout(components.core.engine, this, binding.root)
+ 
+         privateNotificationObserver =
+@@ -905,6 +913,46 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+         components.core.store.dispatch(SearchAction.RefreshSearchEnginesAction)
+ 
+         showPendingSendToDevicesIfPossible()
++        applyImmersiveFullscreenPreference()
++    }
++
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        super.onWindowFocusChanged(hasFocus)
++        if (hasFocus && components.settings.isImmersiveFullscreenEnabled) {
++            applyImmersiveFullscreenPreference()
++        }
++    }
++
++    /**
++     * Applies or clears app-wide immersive full-screen mode (hiding both the top status bar
++     * and the bottom navigation bar) according to [Settings.isImmersiveFullscreenEnabled].
++     */
++    fun applyImmersiveFullscreenPreference() {
++        val enabled = components.settings.isImmersiveFullscreenEnabled
++        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
++        if (enabled) {
++            insetsController.systemBarsBehavior =
++                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++            insetsController.hide(WindowInsetsCompat.Type.systemBars())
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                window.attributes =
++                    window.attributes.apply {
++                        layoutInDisplayCutoutMode =
++                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
++                    }
++            }
++            window.clearPersistentInsets()
++        } else {
++            insetsController.show(WindowInsetsCompat.Type.systemBars())
++            val currentFragment =
++                supportFragmentManager.primaryNavigationFragment
++                    ?.childFragmentManager
++                    ?.fragments
++                    ?.lastOrNull()
++            if (currentFragment is SystemInsetsPaddedFragment) {
++                window.setupPersistentInsets()
++            }
++        }
+     }
+ 
+     override fun onRestart() {
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
+index 96b3c8c8..4dac7e51 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
+@@ -2452,6 +2452,9 @@ abstract class BaseBrowserFragment :
+                 if (homeActivity !is ExternalAppBrowserActivity || homeActivity.browsingModeManager.mode.isPrivate) {
+                     homeActivity.themeManager.applyStatusBarTheme(homeActivity)
+                 }
++                if (homeActivity.components.settings.isImmersiveFullscreenEnabled) {
++                    homeActivity.applyImmersiveFullscreenPreference()
++                }
+             }
+             collapseBrowserView()
+         }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/e2e/EdgeToEdgeFragmentLifecycleCallbacks.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/e2e/EdgeToEdgeFragmentLifecycleCallbacks.kt
+index 57f0e237..2c99adad 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/e2e/EdgeToEdgeFragmentLifecycleCallbacks.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/e2e/EdgeToEdgeFragmentLifecycleCallbacks.kt
+@@ -21,6 +21,7 @@ import androidx.navigation.fragment.NavHostFragment
+ import mozilla.components.feature.qr.QrFragment
+ import mozilla.components.support.ktx.android.view.clearPersistentInsets
+ import mozilla.components.support.ktx.android.view.setupPersistentInsets
++import org.mozilla.fenix.ext.components
+ 
+ /**
+  * [FragmentLifecycleCallbacks] delegate for configuring the container activity as edge-to-edge or not to match how the
+@@ -56,7 +57,9 @@ class EdgeToEdgeFragmentLifecycleCallbacks : FragmentLifecycleCallbacks() {
+             // Change the edge-to-edge behavior immediately after the new fragment is attached
+             // to ensure an immediate change.
+             fragment.view?.doOnAttach {
+-                when (fragment is SystemInsetsPaddedFragment) {
++                val isImmersiveFullscreen =
++                    fragment.context?.components?.settings?.isImmersiveFullscreenEnabled == true
++                when (!isImmersiveFullscreen && fragment is SystemInsetsPaddedFragment) {
+                     true -> setupPersistentInsets()
+                     else -> clearPersistentInsets()
+                 }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
+index b1eec0ca..1c8002c5 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
+@@ -29,6 +29,7 @@ import org.mozilla.fenix.GleanMetrics.CustomizationSettings
+ import org.mozilla.fenix.GleanMetrics.CustomizeMenu
+ import org.mozilla.fenix.GleanMetrics.PullToRefreshInBrowser
+ import org.mozilla.fenix.GleanMetrics.ToolbarSettings
++import org.mozilla.fenix.HomeActivity
+ import org.mozilla.fenix.R
+ import org.mozilla.fenix.components.toolbar.ToolbarPosition
+ import org.mozilla.fenix.e2e.SystemInsetsPaddedFragment
+@@ -412,6 +413,15 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
+             isChecked = context.components.settings.isDynamicToolbarEnabled
+             onPreferenceChangeListener = SharedPreferenceUpdater()
+         }
++        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_immersive_fullscreen).apply {
++            isChecked = context.components.settings.isImmersiveFullscreenEnabled
++            onPreferenceChangeListener = { _, newValue ->
++                val enabled = newValue as? Boolean ?: false
++                context.components.settings.isImmersiveFullscreenEnabled = enabled
++                (activity as? HomeActivity)?.applyImmersiveFullscreenPreference()
++                true
++            }
++        }
+         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_swipe_toolbar_switch_tabs).apply {
+             isChecked = context.components.settings.isSwipeToolbarToSwitchTabsEnabled
+             isVisible = isSwipeToolbarToSwitchTabsVisible
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
+index 9190824a..50b02926 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
+@@ -2315,6 +2315,12 @@ class Settings(
+             default = true,
+         )
+ 
++    var isImmersiveFullscreenEnabled by
++        booleanPreference(
++            appContext.getPreferenceKey(R.string.pref_key_immersive_fullscreen),
++            default = true,
++        )
++
+     var useNewDynamicToolbarBehaviour by
+         booleanPreference(
+             appContext.getPreferenceKey(R.string.pref_key_use_scroll_data_for_dynamic_toolbar),
+diff --git a/mobile/android/fenix/app/src/main/res/values/preference_keys.xml b/mobile/android/fenix/app/src/main/res/values/preference_keys.xml
+index 9cedef18..304f977a 100644
+--- a/mobile/android/fenix/app/src/main/res/values/preference_keys.xml
++++ b/mobile/android/fenix/app/src/main/res/values/preference_keys.xml
+@@ -245,6 +245,7 @@
+     <string name="pref_key_tab_strip_show" translatable="false">pref_key_tab_strip_show</string>
+     <string name="pref_key_tab_strip_location" translatable="false">pref_key_tab_strip_location</string>
+     <string name="pref_key_dynamic_toolbar" translatable="false">pref_key_dynamic_toolbar</string>
++    <string name="pref_key_immersive_fullscreen" translatable="false">pref_key_immersive_fullscreen</string>
+     <string name="pref_key_use_scroll_data_for_dynamic_toolbar" translatable="false">pref_key_use_scroll_data_for_dynamic_toolbar</string>
+     <string name="pref_key_swipe_toolbar_switch_tabs" translatable="false">pref_key_swipe_toolbar_switch_tabs</string>
+     <string name="pref_key_swipe_toolbar_show_tabs" translatable="false">pref_key_swipe_toolbar_show_tabs</string>
+diff --git a/mobile/android/fenix/app/src/main/res/values/strings.xml b/mobile/android/fenix/app/src/main/res/values/strings.xml
+index e7461572..28840209 100644
+--- a/mobile/android/fenix/app/src/main/res/values/strings.xml
++++ b/mobile/android/fenix/app/src/main/res/values/strings.xml
+@@ -1302,6 +1302,8 @@
+     <string name="preference_gestures_website_pull_to_refresh">Pull to refresh</string>
+     <!-- Preference for using the dynamic toolbar -->
+     <string name="preference_gestures_dynamic_toolbar">Scroll to hide toolbar</string>
++    <!-- Preference for hiding Android system status and navigation bars -->
++    <string name="preference_gestures_immersive_fullscreen">Full-screen mode (hide status &amp; nav bars)</string>
+     <!-- Preference for showing the opened tabs by swiping up on the toolbar-->
+     <string name="preference_gestures_swipe_toolbar_show_tabs_2">Swipe toolbar vertically to see open tabs</string>
+     <!-- Preference for switching tabs by swiping horizontally on the addressbar -->
+diff --git a/mobile/android/fenix/app/src/main/res/xml/customization_preferences.xml b/mobile/android/fenix/app/src/main/res/xml/customization_preferences.xml
+index 9a2bca5e..b6df8fa2 100644
+--- a/mobile/android/fenix/app/src/main/res/xml/customization_preferences.xml
++++ b/mobile/android/fenix/app/src/main/res/xml/customization_preferences.xml
+@@ -138,6 +138,9 @@
+         <androidx.preference.SwitchPreferenceCompat
+             android:key="@string/pref_key_dynamic_toolbar"
+             android:title="@string/preference_gestures_dynamic_toolbar" />
++        <androidx.preference.SwitchPreferenceCompat
++            android:key="@string/pref_key_immersive_fullscreen"
++            android:title="@string/preference_gestures_immersive_fullscreen" />
+         <androidx.preference.SwitchPreferenceCompat
+             android:key="@string/pref_key_swipe_toolbar_switch_tabs"
+             android:title="@string/preference_gestures_swipe_toolbar_switch_tabs_2" />
+diff --git a/mobile/android/fenix/app/src/release/res/values/static_strings.xml b/mobile/android/fenix/app/src/release/res/values/static_strings.xml
+index c13e4d45..cb858d91 100644
+--- a/mobile/android/fenix/app/src/release/res/values/static_strings.xml
++++ b/mobile/android/fenix/app/src/release/res/values/static_strings.xml
+@@ -4,5 +4,5 @@
+    - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+ <resources>
+     <!-- Name of the application -->
+-    <string name="app_name" translatable="false">Firefox</string>
++    <string name="app_name" translatable="false">Firefox Fullscreen</string>
+ </resources>

@@ -1302,6 +1302,8 @@
     <string name="preference_gestures_website_pull_to_refresh">Pull to refresh</string>
     <!-- Preference for using the dynamic toolbar -->
     <string name="preference_gestures_dynamic_toolbar">Scroll to hide toolbar</string>
+    <!-- Preference for hiding Android system status and navigation bars -->
+    <string name="preference_gestures_immersive_fullscreen">Full-screen mode (hide status &amp; nav bars)</string>
     <!-- Preference for showing the opened tabs by swiping up on the toolbar-->
     <string name="preference_gestures_swipe_toolbar_show_tabs_2">Swipe toolbar vertically to see open tabs</string>
     <!-- Preference for switching tabs by swiping horizontally on the addressbar -->

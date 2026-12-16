@@ -1,0 +1,248 @@
+name: Build & Release Firefox Fullscreen APK
+
+on:
+  schedule:
+    # Check daily at 06:00 UTC for new upstream Firefox Android releases
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Force rebuild even if this Firefox version already has a release"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - fullscreen
+    paths:
+      - "mobile/android/fenix/**"
+      - ".github/fullscreen/**"
+      - ".github/workflows/fullscreen-release.yml"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: fullscreen-release
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      upstream_sha: ${{ steps.check.outputs.upstream_sha }}
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Check upstream Firefox release version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          VERSION=$(gh api "repos/mozilla-firefox/firefox/contents/mobile/android/version.txt?ref=release" --jq '.content' | base64 -d | tr -d '[:space:]')
+          UPSTREAM_SHA=$(gh api "repos/mozilla-firefox/firefox/commits/release" --jq '.sha')
+          TAG="v${VERSION}"
+
+          echo "Upstream Firefox release version: ${VERSION} (${UPSTREAM_SHA})"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+
+          RELEASE_EXISTS=false
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            RELEASE_EXISTS=true
+          fi
+
+          SHOULD_BUILD=false
+          if [ "${RELEASE_EXISTS}" = "false" ]; then
+            echo "Release ${TAG} does not exist yet — triggering build."
+            SHOULD_BUILD=true
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            echo "Triggered by push to fullscreen branch — triggering build."
+            SHOULD_BUILD=true
+          elif [ "${{ inputs.force_build }}" = "true" ]; then
+            echo "Manual force_build enabled — triggering build."
+            SHOULD_BUILD=true
+          else
+            echo "Release ${TAG} already exists and up to date. Skipping build."
+          fi
+
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+
+          if [ "${SHOULD_BUILD}" = "true" ]; then
+            echo "Syncing fork's release branch with mozilla-firefox/firefox..."
+            gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch=release || true
+          fi
+
+  build-and-release:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      FIREFOX_VERSION: ${{ needs.check-upstream.outputs.version }}
+      RELEASE_TAG: v${{ needs.check-upstream.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h
+
+      - name: Checkout synced Firefox release branch
+        uses: actions/checkout@v4
+        with:
+          ref: release
+          fetch-depth: 100
+
+      - name: Fetch Firefox repository marker commit for artifact builds
+        run: |
+          # Required by python/mozbuild/mozbuild/artifacts.py (_git_repo_kind)
+          git fetch --depth=1 --filter=tree:0 origin 2ca566cd74d5d0863ba7ef0529a4f88b2823eb43
+
+      - name: Apply Firefox Fullscreen patch
+        id: apply_patch
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin fullscreen
+          git show origin/fullscreen:.github/fullscreen/fullscreen-mode.patch > /tmp/fullscreen-mode.patch
+
+          if ! git apply --3way --whitespace=nowarn /tmp/fullscreen-mode.patch; then
+            echo "::error::Failed to apply fullscreen-mode.patch onto Firefox ${FIREFOX_VERSION}"
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "Fullscreen patch conflict on Firefox ${RELEASE_TAG}" \
+              --body "Automated sync onto upstream Firefox \`release\` (\`${FIREFOX_VERSION}\`, commit \`${{ needs.check-upstream.outputs.upstream_sha }}\`) failed to apply \`.github/fullscreen/fullscreen-mode.patch\`. Check workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              || true
+            exit 1
+          fi
+
+          echo "Successfully applied fullscreen-mode.patch onto Firefox ${FIREFOX_VERSION}:"
+          git diff --stat
+
+      - name: Cache Mozilla build toolchain and Gradle caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.mozbuild
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mozbuild-android-${{ runner.os }}-${{ hashFiles('mobile/android/fenix/gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            mozbuild-android-${{ runner.os }}-
+
+      - name: Bootstrap Firefox for Android Artifact Mode
+        run: |
+          set -euo pipefail
+          ./mach --no-interactive bootstrap --application-choice="GeckoView/Firefox for Android Artifact Mode"
+
+          cat > mozconfig << 'EOF'
+          ac_add_options --enable-project=mobile/android
+          ac_add_options --target=aarch64
+          ac_add_options --enable-artifact-builds
+          mk_add_options MOZ_OBJDIR=./objdir-frontend
+          EOF
+
+      - name: Build GeckoView artifacts and Fenix Release APK
+        run: |
+          set -euo pipefail
+
+          JDK_DIR=$(find "$HOME/.mozbuild/jdk" -maxdepth 1 -mindepth 1 -type d | sort | tail -n 1)
+          export JAVA_HOME="$JDK_DIR"
+          export ANDROID_HOME="$HOME/.mozbuild/android-sdk-linux"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+          export ORG_GRADLE_JVMARGS="-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+
+          echo "JAVA_HOME=$JAVA_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          java -version
+
+          ./mach build
+          ./mach gradle fenix:assembleRelease -PdisableDebugSigning --no-daemon --max-workers=2
+
+      - name: Align and sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          ANDROID_HOME="$HOME/.mozbuild/android-sdk-linux"
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+
+          UNSIGNED_APK=$(find objdir-frontend/gradle/build/mobile/android/fenix/app/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "Available APK files:"
+            find objdir-frontend/gradle/build/mobile/android/fenix/app/outputs/apk -name "*.apk" || true
+            exit 1
+          fi
+
+          echo "Found APK: $UNSIGNED_APK"
+          mkdir -p dist
+          ALIGNED_APK="dist/aligned.apk"
+          SIGNED_APK="dist/firefox-fullscreen-${RELEASE_TAG}-arm64-v8a.apk"
+
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            "$APKSIGNER" sign \
+              --ks /tmp/release.keystore \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+            rm -f /tmp/release.keystore
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; signing with ephemeral debug key."
+            JDK_DIR=$(find "$HOME/.mozbuild/jdk" -maxdepth 1 -mindepth 1 -type d | sort | tail -n 1)
+            "$JDK_DIR/bin/keytool" -genkeypair -v -keystore /tmp/ephemeral.keystore \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Firefox Fullscreen,O=Custom,C=US"
+            "$APKSIGNER" sign \
+              --ks /tmp/ephemeral.keystore \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+            rm -f /tmp/ephemeral.keystore
+          fi
+
+          "$APKSIGNER" verify --verbose "$SIGNED_APK"
+          rm -f "$ALIGNED_APK"
+          sha256sum "$SIGNED_APK" > "${SIGNED_APK}.sha256"
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+
+          SIGNED_APK="dist/firefox-fullscreen-${RELEASE_TAG}-arm64-v8a.apk"
+          SHA_FILE="${SIGNED_APK}.sha256"
+          NOTES="Automated Firefox for Android **${FIREFOX_VERSION}** build with native **Full-screen mode** (hides both Android's top status bar and bottom navigation bar).
+
+          - Toggle anytime in **Settings → Customize → Full-screen mode (hide status & nav bars)** (enabled by default).
+          - Swipe from the top or bottom edge to temporarily reveal system bars.
+          - Installs side-by-side with official Firefox (\`org.mozilla.firefox.fullscreen\`).
+          - Upstream commit: \`${{ needs.check-upstream.outputs.upstream_sha }}\`
+          - For automatic updates on Android, add this repository's Releases URL to **Obtainium**."
+
+          if gh release view "${RELEASE_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "$SIGNED_APK" "$SHA_FILE" --clobber --repo "${{ github.repository }}"
+            gh release edit "${RELEASE_TAG}" --notes "$NOTES" --repo "${{ github.repository }}"
+          else
+            gh release create "${RELEASE_TAG}" "$SIGNED_APK" "$SHA_FILE" \
+              --repo "${{ github.repository }}" \
+              --title "Firefox Fullscreen ${RELEASE_TAG}" \
+              --notes "$NOTES"
+          fi

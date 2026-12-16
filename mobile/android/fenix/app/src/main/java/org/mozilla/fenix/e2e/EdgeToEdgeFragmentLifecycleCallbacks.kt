@@ -21,6 +21,7 @@ import androidx.navigation.fragment.NavHostFragment
 import mozilla.components.feature.qr.QrFragment
 import mozilla.components.support.ktx.android.view.clearPersistentInsets
 import mozilla.components.support.ktx.android.view.setupPersistentInsets
+import org.mozilla.fenix.ext.components
 
 /**
  * [FragmentLifecycleCallbacks] delegate for configuring the container activity as edge-to-edge or not to match how the
@@ -56,7 +57,9 @@ class EdgeToEdgeFragmentLifecycleCallbacks : FragmentLifecycleCallbacks() {
             // Change the edge-to-edge behavior immediately after the new fragment is attached
             // to ensure an immediate change.
             fragment.view?.doOnAttach {
-                when (fragment is SystemInsetsPaddedFragment) {
+                val isImmersiveFullscreen =
+                    fragment.context?.components?.settings?.isImmersiveFullscreenEnabled == true
+                when (!isImmersiveFullscreen && fragment is SystemInsetsPaddedFragment) {
                     true -> setupPersistentInsets()
                     else -> clearPersistentInsets()
                 }
