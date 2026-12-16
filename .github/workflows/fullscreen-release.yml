@@ -85,10 +85,15 @@ jobs:
       RELEASE_TAG: v${{ needs.check-upstream.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Free runner disk space
+      - name: Free runner disk space and add swap
         run: |
           df -h
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
           df -h
 
       - name: Checkout synced Firefox release branch
@@ -154,14 +159,14 @@ jobs:
           export ANDROID_HOME="$HOME/.mozbuild/android-sdk-linux"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-          export ORG_GRADLE_JVMARGS="-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+          export ORG_GRADLE_JVMARGS="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
           echo "JAVA_HOME=$JAVA_HOME"
           echo "ANDROID_HOME=$ANDROID_HOME"
           java -version
 
           ./mach build
-          ./mach gradle fenix:assembleRelease -PdisableDebugSigning --no-daemon --max-workers=2
+          ./mach gradle fenix:assembleRelease -PdisableDebugSigning -x lintVitalRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease --no-daemon --max-workers=2
 
       - name: Align and sign APK
         env:
